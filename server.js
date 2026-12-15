@@ -77,6 +77,40 @@ app.get('/api/users/search', auth, (req,res)=>{
 });
 
 // История с юзером
+
+
+app.post('/api/messages/:userId/read', auth, (req,res)=>{
+  try {
+    const me = req.user.id;
+    const other = parseInt(req.params.userId);
+    run('UPDATE messages SET read=1 WHERE from_id=? AND to_id=? AND read=0', [other, me]);
+    res.json({ok:true});
+  } catch(e){ res.status(500).json({error:e.message}); }
+});
+
+app.get('/api/chats', auth, (req,res)=>{
+  try {
+    const me = req.user.id;
+    const rows = all(`
+      SELECT m.*, u.nickname, u.id AS uid
+      FROM messages m
+      JOIN users u ON u.id = CASE WHEN m.from_id=? THEN m.to_id ELSE m.from_id END
+      WHERE (m.from_id=? OR m.to_id=?)
+      ORDER BY m.id DESC
+    `, [me, me, me]);
+    const seen = new Set();
+    const chats = [];
+    for (const r of rows) {
+      const other = r.from_id === me ? r.to_id : r.from_id;
+      if (seen.has(other)) continue;
+      seen.add(other);
+      const unread = get('SELECT COUNT(*) AS c FROM messages WHERE from_id=? AND to_id=? AND read=0', [other, me]);
+      chats.push({ id: other, nickname: r.nickname, last: r.text, time: r.created_at, unread: (unread && unread.c) || 0 });
+    }
+    res.json(chats);
+  } catch(e){ res.status(500).json({error:e.message}); }
+});
+
 app.get('/api/messages/:userId', auth, (req,res)=>{
   const other = parseInt(req.params.userId);
   const rows = get(`SELECT * FROM messages WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY created_at ASC LIMIT 200`,
