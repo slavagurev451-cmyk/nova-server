@@ -89,6 +89,11 @@ io.on('connection', (socket)=>{
   socket.on('message', (data)=>{
     io.to('user_'+data.to).emit('message', data);
   });
+  socket.on('call-offer', (data)=>{ io.to('user_'+data.to).emit('call-offer', data); });
+  socket.on('call-answer', (data)=>{ io.to('user_'+data.to).emit('call-answer', data); });
+  socket.on('call-ice', (data)=>{ io.to('user_'+data.to).emit('call-ice', data); });
+  socket.on('call-end', (data)=>{ io.to('user_'+data.to).emit('call-end', data); });
+  socket.on('call-reject', (data)=>{ io.to('user_'+data.to).emit('call-reject', data); });
   socket.on('disconnect', ()=> console.log('❌ Socket closed'));
 });
 
