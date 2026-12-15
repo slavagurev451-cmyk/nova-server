@@ -1,4 +1,17 @@
 const express = require('express');
+const admin = require('firebase-admin');
+try {
+  const sa = require('./serviceAccount.json');
+  if (!admin.apps.length) admin.initializeApp({ credential: admin.credential.cert(sa) });
+} catch(e) { console.log('FCM init skipped:', e.message); }
+async function sendPush(uid, title, body){
+  try {
+    const rows = get('SELECT token FROM push_tokens WHERE user_id=?', [uid]);
+    const tokens = rows.map(r=>r.token).filter(Boolean);
+    if(!tokens.length) return;
+    await admin.messaging().sendEachForMulticast({ tokens, notification:{ title, body } });
+  } catch(e){ console.log('push err', e.message); }
+}
 const cors = require('cors');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -59,14 +72,14 @@ app.get('/api/me', auth, (req,res)=>{
 app.get('/api/users/search', auth, (req,res)=>{
   const q = (req.query.q || '').trim();
   if(!q) return res.json([]);
-  const rows = all('SELECT id,nickname,role,avatar FROM users WHERE nickname LIKE ? OR CAST(id AS TEXT) LIKE ? LIMIT 20', ['%'+q+'%', '%'+q+'%']);
+  const rows = get('SELECT id,nickname,role,avatar FROM users WHERE nickname LIKE ? OR CAST(id AS TEXT) LIKE ? LIMIT 20', ['%'+q+'%', '%'+q+'%']);
   res.json(rows);
 });
 
 // История с юзером
 app.get('/api/messages/:userId', auth, (req,res)=>{
   const other = parseInt(req.params.userId);
-  const rows = all(`SELECT * FROM messages WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY created_at ASC LIMIT 200`,
+  const rows = get(`SELECT * FROM messages WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY created_at ASC LIMIT 200`,
       [req.user.id, other, other, req.user.id]);
   res.json(rows);
 });
@@ -77,7 +90,21 @@ app.post('/api/messages', auth, (req,res)=>{
   if(!to || !text) return res.status(400).json({error:'Заполни'});
   run('INSERT INTO messages (from_id,to_id,text,created_at) VALUES (?,?,?,?)', [req.user.id, to, text, Date.now()]);
   const msg = get('SELECT * FROM messages ORDER BY id DESC LIMIT 1');
+  sendPush(to, 'Nova', text);
   res.json(msg);
+});
+
+
+app.post('/api/push-token', (req,res)=>{
+  try {
+    const uid = auth(req);
+    if(!uid) return res.status(401).json({error:'auth'});
+    const { token } = req.body;
+    if(!token) return res.status(400).json({error:'no token'});
+    run('DELETE FROM push_tokens WHERE user_id=? AND token=?', [uid, token]);
+    run('INSERT INTO push_tokens (user_id, token) VALUES (?,?)', [uid, token]);
+    res.json({ok:true});
+  } catch(e){ res.status(500).json({error:e.message}); }
 });
 
 // Сокеты (онлайн-чаты)

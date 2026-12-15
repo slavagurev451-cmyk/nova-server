@@ -2,3 +2,4 @@ node_modules/
 nova.db
 *.log
 .env
+serviceAccount.json
