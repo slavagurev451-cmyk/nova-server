@@ -1,0 +1,98 @@
+const express = require('express');
+const cors = require('cors');
+const http = require('http');
+const { Server } = require('socket.io');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const { initDB, run, all, get } = require('./db');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, { cors:{origin:'*'} });
+
+app.use(cors());
+app.use(express.json());
+
+const PORT = process.env.PORT || 3000;
+const SECRET = 'nova-super-secret-2026';
+
+function makeToken(u){ return jwt.sign({id:u.id, role:u.role}, SECRET, {expiresIn:'30d'}); }
+function auth(req,res,next){
+  const h = req.headers.authorization || '';
+  const t = h.replace('Bearer ','');
+  try{ req.user = jwt.verify(t, SECRET); next(); }
+  catch{ res.status(401).json({error:'Не авторизован'}); }
+}
+
+app.get('/', (req,res)=> res.json({status:'ok', name:'Nova Server'}));
+
+// Регистрация
+app.post('/api/register', async (req,res)=>{
+  const { nickname, email, password, device_id } = req.body;
+  if(!nickname || !email || !password) return res.status(400).json({error:'Заполни поля'});
+  if(password.length < 4) return res.status(400).json({error:'Пароль короткий'});
+  const ex = get('SELECT id FROM users WHERE email=? OR nickname=?', [email, nickname]);
+  if(ex) return res.status(400).json({error:'Email или ник занят'});
+  const passHash = bcrypt.hashSync(password, 10);
+  run('INSERT INTO users (nickname,email,passHash,device_id,created_at) VALUES (?,?,?,?,?)',
+      [nickname, email, passHash, device_id||'', Date.now()]);
+  const u = get('SELECT * FROM users WHERE email=?', [email]);
+  res.json({token: makeToken(u), user: {id:u.id, nickname:u.nickname, email:u.email, balance:u.balance, role:u.role}});
+});
+
+// Логин
+app.post('/api/login', (req,res)=>{
+  const { email, password } = req.body;
+  if(!email || !password) return res.status(400).json({error:'Заполни поля'});
+  const u = get('SELECT * FROM users WHERE email=?', [email]);
+  if(!u || !bcrypt.compareSync(password, u.passHash)) return res.status(400).json({error:'Неверный email или пароль'});
+  res.json({token: makeToken(u), user: {id:u.id, nickname:u.nickname, email:u.email, balance:u.balance, role:u.role}});
+});
+
+// Профиль
+app.get('/api/me', auth, (req,res)=>{
+  const u = get('SELECT id,nickname,email,balance,role,avatar,bio,created_at FROM users WHERE id=?', [req.user.id]);
+  res.json(u);
+});
+
+// Поиск юзеров
+app.get('/api/users/search', auth, (req,res)=>{
+  const q = (req.query.q || '').trim();
+  if(!q) return res.json([]);
+  const rows = all('SELECT id,nickname,role,avatar FROM users WHERE nickname LIKE ? OR CAST(id AS TEXT) LIKE ? LIMIT 20', ['%'+q+'%', '%'+q+'%']);
+  res.json(rows);
+});
+
+// История с юзером
+app.get('/api/messages/:userId', auth, (req,res)=>{
+  const other = parseInt(req.params.userId);
+  const rows = all(`SELECT * FROM messages WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY created_at ASC LIMIT 200`,
+      [req.user.id, other, other, req.user.id]);
+  res.json(rows);
+});
+
+// Отправить сообщение
+app.post('/api/messages', auth, (req,res)=>{
+  const { to, text } = req.body;
+  if(!to || !text) return res.status(400).json({error:'Заполни'});
+  run('INSERT INTO messages (from_id,to_id,text,created_at) VALUES (?,?,?,?)', [req.user.id, to, text, Date.now()]);
+  const msg = get('SELECT * FROM messages ORDER BY id DESC LIMIT 1');
+  res.json(msg);
+});
+
+// Сокеты (онлайн-чаты)
+io.on('connection', (socket)=>{
+  console.log('🔌 Socket', socket.id);
+  socket.on('auth', (data)=>{
+    if(data && data.userId) socket.join('user_'+data.userId);
+  });
+  socket.on('message', (data)=>{
+    io.to('user_'+data.to).emit('message', data);
+  });
+  socket.on('disconnect', ()=> console.log('❌ Socket closed'));
+});
+
+(async ()=>{
+  await initDB();
+  server.listen(PORT, ()=> console.log(`🚀 Nova Server: http://localhost:${PORT}`));
+})();
