@@ -72,7 +72,7 @@ app.get('/api/me', auth, (req,res)=>{
 app.get('/api/users/search', auth, (req,res)=>{
   const q = (req.query.q || '').trim();
   if(!q) return res.json([]);
-  const rows = get('SELECT id,nickname,role,avatar FROM users WHERE nickname LIKE ? OR CAST(id AS TEXT) LIKE ? LIMIT 20', ['%'+q+'%', '%'+q+'%']);
+  const rows = all('SELECT id,nickname,role,avatar FROM users WHERE nickname LIKE ? OR CAST(id AS TEXT) LIKE ? LIMIT 20', ['%'+q+'%', '%'+q+'%']);
   res.json(rows);
 });
 
