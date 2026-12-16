@@ -32,7 +32,8 @@ async function initDB(){
       text TEXT,
       created_at INTEGER
     );
-    CREATE TABLE IF NOT EXISTS settings (
+    CREATE TABLE IF NOT EXISTS push_tokens (user_id INTEGER, token TEXT);
+      CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT
     );
