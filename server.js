@@ -113,7 +113,7 @@ app.get('/api/chats', auth, (req,res)=>{
 
 app.get('/api/messages/:userId', auth, (req,res)=>{
   const other = parseInt(req.params.userId);
-  const rows = get(`SELECT * FROM messages WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY created_at ASC LIMIT 200`,
+  const rows = all(`SELECT * FROM messages WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY created_at ASC LIMIT 200`,
       [req.user.id, other, other, req.user.id]);
   res.json(rows);
 });
