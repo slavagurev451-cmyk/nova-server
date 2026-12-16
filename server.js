@@ -88,6 +88,7 @@ app.post('/api/messages/:userId/read', auth, (req,res)=>{
   } catch(e){ res.status(500).json({error:e.message}); }
 });
 
+app.get('/api/health', (req,res)=> res.json({ok:true, t:Date.now()}));
 app.get('/api/chats', auth, (req,res)=>{
   try {
     const me = req.user.id;
