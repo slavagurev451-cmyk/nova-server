@@ -72,7 +72,7 @@ app.get('/api/me', auth, (req,res)=>{
 app.get('/api/users/search', auth, (req,res)=>{
   const q = (req.query.q || '').trim();
   if(!q) return res.json([]);
-  const rows = all('SELECT id,nickname,role,avatar FROM users WHERE nickname LIKE ? OR CAST(id AS TEXT) LIKE ? LIMIT 20', ['%'+q+'%', '%'+q+'%']);
+  const rows = all('SELECT id,nickname,role,avatar,last_seen FROM users WHERE nickname LIKE ? OR CAST(id AS TEXT) LIKE ? LIMIT 20', ['%'+q+'%', '%'+q+'%']);
   res.json(rows);
 });
 
@@ -92,7 +92,7 @@ app.get('/api/chats', auth, (req,res)=>{
   try {
     const me = req.user.id;
     const rows = all(`
-      SELECT m.*, u.nickname, u.id AS uid
+      SELECT m.*, u.nickname, u.last_seen, u.id AS uid
       FROM messages m
       JOIN users u ON u.id = CASE WHEN m.from_id=? THEN m.to_id ELSE m.from_id END
       WHERE (m.from_id=? OR m.to_id=?)
@@ -120,11 +120,11 @@ app.get('/api/messages/:userId', auth, (req,res)=>{
 
 // Отправить сообщение
 app.post('/api/messages', auth, (req,res)=>{
-  const { to, text } = req.body;
-  if(!to || !text) return res.status(400).json({error:'Заполни'});
-  run('INSERT INTO messages (from_id,to_id,text,created_at) VALUES (?,?,?,?)', [req.user.id, to, text, Date.now()]);
+  const { to, text, audio, media, media_type } = req.body;
+  if(!to || (!text && !audio && !media)) return res.status(400).json({error:'Заполни'});
+  run('INSERT INTO messages (from_id,to_id,text,audio,media,media_type,created_at) VALUES (?,?,?,?,?,?,?)', [req.user.id, to, text||'', audio||'', media||'', media_type||'', Date.now()]);
   const msg = get('SELECT * FROM messages ORDER BY id DESC LIMIT 1');
-  sendPush(to, 'Nova', text);
+  sendPush(to, 'Nova', text||'🎤 Голосовое сообщение');
   res.json(msg);
 });
 
@@ -145,7 +145,10 @@ app.post('/api/push-token', (req,res)=>{
 io.on('connection', (socket)=>{
   console.log('🔌 Socket', socket.id);
   socket.on('auth', (data)=>{
-    if(data && data.userId) socket.join('user_'+data.userId);
+    if(data && data.userId){
+      socket.join('user_'+data.userId); socket.uid = data.userId;
+      try{ run('UPDATE users SET last_seen=? WHERE id=?', [Date.now(), data.userId]); }catch(e){}
+    }
   });
   socket.on('message', (data)=>{
     io.to('user_'+data.to).emit('message', data);
@@ -155,7 +158,7 @@ io.on('connection', (socket)=>{
   socket.on('call-ice', (data)=>{ io.to('user_'+data.to).emit('call-ice', data); });
   socket.on('call-end', (data)=>{ io.to('user_'+data.to).emit('call-end', data); });
   socket.on('call-reject', (data)=>{ io.to('user_'+data.to).emit('call-reject', data); });
-  socket.on('disconnect', ()=> console.log('❌ Socket closed'));
+  socket.on('disconnect', ()=>{ try{ if(socket.uid) run('UPDATE users SET last_seen=? WHERE id=?', [Date.now(), socket.uid]); }catch(e){} console.log('❌ Socket closed'); });
 });
 
 (async ()=>{

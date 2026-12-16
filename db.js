@@ -14,6 +14,7 @@ async function initDB(){
   }
   db.run(`
     CREATE TABLE IF NOT EXISTS users (
+      last_seen INTEGER DEFAULT 0,
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       nickname TEXT UNIQUE,
       email TEXT UNIQUE,
@@ -26,6 +27,7 @@ async function initDB(){
       created_at INTEGER
     );
     CREATE TABLE IF NOT EXISTS messages (
+      audio TEXT DEFAULT '',
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       from_id INTEGER,
       to_id INTEGER,
