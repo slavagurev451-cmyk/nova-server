@@ -17,20 +17,79 @@ async function sendPush(uid, title, body, data) {
     const rows = all('SELECT token FROM push_tokens WHERE user_id=?', [uid]);
     const tokens = rows.map(r => r.token).filter(Boolean);
     if (!tokens.length) return;
-    await admin.messaging().sendEachForMulticast({ tokens, notification: { title, body }, data: data || {} });
+    const __isCall = data && data.type === "call";
+    await admin.messaging().sendEachForMulticast({
+      tokens,
+      notification: { title, body },
+      data: data || {},
+      android: __isCall ? { priority: "high", notification: { channelId: "call", sound: "default", importance: "max", visibility: "public" } } : { priority: "high", notification: { channelId: "default" } }
+    });
   } catch(e) { console.log('push err', e.message); }
 }
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: ["http://localhost","https://localhost","capacitor://localhost","*"] }, transports: ["websocket","polling"] });
+// === Redis adapter (only if REDIS_URL is set) ===
+if(process.env.REDIS_URL){
+  try{
+    const { createAdapter } = require("@socket.io/redis-adapter");
+    const { createClient } = require("redis");
+    const pub = createClient({ url: process.env.REDIS_URL });
+    const sub = pub.duplicate();
+    Promise.all([pub.connect(), sub.connect()]).then(()=>{
+      io.adapter(createAdapter(pub, sub));
+      console.log("Redis adapter connected");
+    }).catch(e=>console.log("Redis adapter err", e.message));
+  }catch(e){ console.log("Redis adapter init err", e.message); }
+} else {
+  console.log("No REDIS_URL — single instance mode");
+}
+
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
+// === api rate-limit + log ===
+app.use((req, res, next) => {
+  try{
+    const t0 = Date.now();
+    res.on("finish", () => {
+      if(req.path && req.path.startsWith("/api") && !req.path.startsWith("/api/health")){
+        const ms = Date.now() - t0;
+        if(res.statusCode >= 400 || ms > 800) console.log("[api]", req.method, req.path, res.statusCode, ms+"ms");
+      }
+    });
+    if(req.path && req.path.startsWith("/api") && !req.path.startsWith("/api/health")){
+      const ip = req.ip || "unknown";
+      if(!__rateLimit("api:"+ip, 300, 60000)) return res.status(429).json({ error: "Слишком много запросов" });
+    }
+  }catch(e){}
+  next();
+});
+
 
 const PORT = process.env.PORT || 3000;
 const SECRET = process.env.JWT_SECRET || 'nova-super-secret-2026';
 
 function makeToken(u) { return jwt.sign({ id: u.id, role: u.role }, SECRET, { expiresIn: '30d' }); }
+// === simple in-memory cache (TTL) for load ===
+const __cache = new Map();
+function __cacheGet(k){ const v=__cache.get(k); if(!v) return null; if(v.exp < Date.now()){ __cache.delete(k); return null; } return v.val; }
+function __cacheSet(k, val, ttlMs){ __cache.set(k, { val, exp: Date.now() + (ttlMs||5000) }); if(__cache.size>2000) __cache.clear(); }
+
+// === rate limit (in-memory) + login fail block ===
+const __rl = new Map();
+function __rateLimit(key, max, windowMs){
+  const now=Date.now();
+  let a=__rl.get(key)||[];
+  a=a.filter(t=>now-t<windowMs);
+  a.push(now);
+  __rl.set(key, a);
+  if(__rl.size>5000) __rl.clear();
+  return a.length<=max;
+}
+const __loginFails = new Map();
+function __failKey(req){ return (req.ip||"") + "|" + ((req.body&&req.body.email)||""); }
+
 
 function auth(req, res, next) {
   const h = req.headers.authorization || '';
@@ -40,9 +99,11 @@ function auth(req, res, next) {
 }
 
 app.get('/', (req, res) => res.json({ status: 'ok', name: 'Nova Server' }));
-app.get('/api/health', (req, res) => res.json({ ok: true, t: Date.now() }));
+app.get('/api/health', (req, res) => res.json({ ok: true, uptime: Math.round(process.uptime()), mem: Math.round(process.memoryUsage().rss/1048576), sockets: (typeof io !== "undefined" && io.engine) ? io.engine.clientsCount : 0, t: Date.now() }));
 
 app.post('/api/register', async (req, res) => {
+  const __ipr = req.ip || "unknown";
+  if(!__rateLimit("reg:"+__ipr, 10, 60000)) return res.status(429).json({ error: 'Слишком много попыток регистрации.' });
   const { nickname, email, password, device_id } = req.body;
   if (!nickname || !email || !password) return res.status(400).json({ error: 'Заполни поля' });
   if (password.length < 4) return res.status(400).json({ error: 'Пароль короткий' });
@@ -52,19 +113,32 @@ app.post('/api/register', async (req, res) => {
   run('INSERT INTO users (nickname,email,passHash,device_id,created_at) VALUES (?,?,?,?,?)',
       [nickname, email, passHash, device_id || '', Date.now()]);
   const u = get('SELECT * FROM users WHERE email=?', [email]);
+  try{ __loginFails.delete(__failKey(req)); }catch(e){}
   res.json({ token: makeToken(u), user: { id: u.id, nickname: u.nickname, email: u.email, balance: u.balance, role: u.role } });
 });
 
 app.post('/api/login', (req, res) => {
+  const __ip = req.ip || "unknown";
+  if(!__rateLimit("login:"+__ip, 20, 60000)) return res.status(429).json({ error: 'Слишком много попыток. Попробуйте позже.' });
+  const __fk = __failKey(req);
+  const __f = __loginFails.get(__fk) || { n:0, until:0 };
+  if(__f.until > Date.now()) return res.status(429).json({ error: 'Слишком много неудачных попыток. Подождите.' });
   const { email, password } = req.body;
   if (!email || !password) return res.status(400).json({ error: 'Заполни поля' });
   const u = get('SELECT * FROM users WHERE email=?', [email]);
-  if (!u || !bcrypt.compareSync(password, u.passHash)) return res.status(400).json({ error: 'Неверный email или пароль' });
+  if (!u || !bcrypt.compareSync(password, u.passHash)){
+    const __c = (__loginFails.get(__fk)||{n:0,until:0}); __c.n++; if(__c.n>=10){ __c.until = Date.now()+5*60000; __c.n=0; } __loginFails.set(__fk, __c);
+    return res.status(400).json({ error: 'Неверный email или пароль' });
+  }
   res.json({ token: makeToken(u), user: { id: u.id, nickname: u.nickname, email: u.email, balance: u.balance, role: u.role } });
 });
 
 app.get('/api/me', auth, (req, res) => {
+  const ck = "me:" + req.user.id;
+  const cv = __cacheGet(ck);
+  if(cv) return res.json(cv);
   const u = get('SELECT id,nickname,email,balance,role,avatar,bio,created_at,last_seen FROM users WHERE id=?', [req.user.id]);
+  __cacheSet(ck, u, 3000);
   res.json(u);
 });
 
@@ -218,6 +292,7 @@ io.on('connection', (socket) => {
   setInterval(()=>{ try{ run('DELETE FROM messages WHERE expires_at>0 AND expires_at<=?',[Date.now()]); }catch(e){} },60000);
 
 app.post("/api/block", auth, (req,res)=>{
+  try{ __cache.clear(); }catch(e){}
   try{
     const me=req.user.id; const { userId, action } = req.body || {};
     const u=parseInt(userId);
