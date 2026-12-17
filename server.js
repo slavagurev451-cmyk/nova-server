@@ -23,7 +23,7 @@ async function sendPush(uid, title, body) {
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
+const io = new Server(server, { cors: { origin: ["http://localhost","https://localhost","capacitor://localhost","*"] }, transports: ["websocket","polling"] });
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
 
