@@ -172,6 +172,7 @@ io.on('connection', (socket) => {
 });
 
 (async () => {
+  try{ const fsx=require("fs"); const pth=require("path").join(__dirname,"nova.db"); if(fsx.existsSync(pth)){ fsx.unlinkSync(pth); console.log("Old nova.db removed"); } }catch(e){ console.log("drop err",e.message); } window.__dropOldDb=1;
   await initDB();
   server.listen(PORT, () => console.log(`Nova Server: http://localhost:${PORT}`));
 })();
