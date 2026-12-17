@@ -43,6 +43,13 @@ async function initDB(){
   } catch(e){}
 
   saveDB();
+  run("CREATE TABLE IF NOT EXISTS blocks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, blocked_id INTEGER, created_at INTEGER, UNIQUE(user_id,blocked_id))");
+
+// === indexes for load ===
+try{ run("CREATE INDEX IF NOT EXISTS idx_messages_from_to ON messages(from_id,to_id,created_at)"); }catch(e){}
+try{ run("CREATE INDEX IF NOT EXISTS idx_messages_to_from ON messages(to_id,from_id,created_at)"); }catch(e){}
+try{ run("CREATE INDEX IF NOT EXISTS idx_blocks_user ON blocks(user_id,blocked_id)"); }catch(e){}
+try{ run("CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id)"); }catch(e){}
   console.log('Nova DB ok');
 }
 
@@ -53,10 +60,3 @@ function get(sql, p=[]){ return all(sql, p)[0] || null; }
 
 module.exports = { initDB, run, all, get, saveDB };
 
-run("CREATE TABLE IF NOT EXISTS blocks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, blocked_id INTEGER, created_at INTEGER, UNIQUE(user_id,blocked_id))");
-
-// === indexes for load ===
-try{ run("CREATE INDEX IF NOT EXISTS idx_messages_from_to ON messages(from_id,to_id,created_at)"); }catch(e){}
-try{ run("CREATE INDEX IF NOT EXISTS idx_messages_to_from ON messages(to_id,from_id,created_at)"); }catch(e){}
-try{ run("CREATE INDEX IF NOT EXISTS idx_blocks_user ON blocks(user_id,blocked_id)"); }catch(e){}
-try{ run("CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id)"); }catch(e){}
