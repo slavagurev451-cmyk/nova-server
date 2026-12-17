@@ -23,13 +23,22 @@ async function initDB(){
       media_type TEXT DEFAULT '', read INTEGER DEFAULT 0, created_at INTEGER
     );
     CREATE TABLE IF NOT EXISTS push_tokens (user_id INTEGER, token TEXT);
-    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS reactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER,
+    user_id INTEGER,
+    emoji TEXT,
+    created_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS stories (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, text TEXT, created_at INTEGER);
+  CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
   `);
 
   try {
     const cols = all(`PRAGMA table_info(messages)`).map(c => c.name);
     if(!cols.includes('media'))      db.run(`ALTER TABLE messages ADD COLUMN media TEXT DEFAULT ''`);
-    if(!cols.includes('media_type')) db.run(`ALTER TABLE messages ADD COLUMN media_type TEXT DEFAULT ''`);
+    if(!cols.includes('expires_at')) db.run(`ALTER TABLE messages ADD COLUMN expires_at INTEGER DEFAULT 0`);
+  if(!cols.includes('media_type')) db.run(`ALTER TABLE messages ADD COLUMN media_type TEXT DEFAULT ''`);
     if(!cols.includes('read'))       db.run(`ALTER TABLE messages ADD COLUMN read INTEGER DEFAULT 0`);
   } catch(e){}
 
@@ -43,3 +52,5 @@ function all(sql, p=[]){ const s=db.prepare(sql); s.bind(p); const r=[]; while(s
 function get(sql, p=[]){ return all(sql, p)[0] || null; }
 
 module.exports = { initDB, run, all, get, saveDB };
+
+run("CREATE TABLE IF NOT EXISTS blocks (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, blocked_id INTEGER, created_at INTEGER, UNIQUE(user_id,blocked_id))");

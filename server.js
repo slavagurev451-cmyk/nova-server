@@ -12,12 +12,12 @@ try {
   if (!admin.apps.length) admin.initializeApp({ credential: admin.credential.cert(sa) });
 } catch(e) { console.log('FCM init skipped:', e.message); }
 
-async function sendPush(uid, title, body) {
+async function sendPush(uid, title, body, data) {
   try {
     const rows = all('SELECT token FROM push_tokens WHERE user_id=?', [uid]);
     const tokens = rows.map(r => r.token).filter(Boolean);
     if (!tokens.length) return;
-    await admin.messaging().sendEachForMulticast({ tokens, notification: { title, body } });
+    await admin.messaging().sendEachForMulticast({ tokens, notification: { title, body }, data: data || {} });
   } catch(e) { console.log('push err', e.message); }
 }
 
@@ -94,16 +94,17 @@ app.get('/api/chats', auth, (req, res) => {
 
 app.get('/api/messages/:userId', auth, (req, res) => {
   const other = parseInt(req.params.userId);
-  const rows = all(`SELECT * FROM messages WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY created_at ASC LIMIT 200`, [req.user.id, other, other, req.user.id]);
+  const rows = all(`SELECT * FROM messages WHERE ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND (expires_at=0 OR expires_at>?) ORDER BY created_at ASC LIMIT 200`, [req.user.id, other, other, req.user.id, Date.now()]);
   res.json(rows);
 });
 
 app.post('/api/messages', auth, (req, res) => {
-  const { to, text, audio, media, media_type } = req.body;
+  const { to, text, audio, media, media_type, ttl } = req.body;
   if (!to || (!text && !audio && !media)) return res.status(400).json({ error: 'Заполни' });
   const t = String(text || '').slice(0, 4000);
-  run('INSERT INTO messages (from_id,to_id,text,audio,media,media_type,created_at) VALUES (?,?,?,?,?,?,?)',
-      [req.user.id, to, t, audio || '', media || '', media_type || '', Date.now()]);
+  const expiresAt = (ttl && ttl>0) ? (Date.now()+ttl*1000) : 0;
+    run('INSERT INTO messages (from_id,to_id,text,audio,media,media_type,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?)',
+      [req.user.id, to, t, audio || '', media || '', media_type || '', Date.now(), expiresAt]);
   const msg = get('SELECT * FROM messages WHERE from_id=? AND to_id=? ORDER BY id DESC LIMIT 1', [req.user.id, to]);
   sendPush(to, 'Nova', t || (audio ? '🎤 Голосовое' : '🖼 Файл')).catch(() => {});
   io.to('user_' + to).emit('message', msg);
@@ -149,10 +150,12 @@ app.post("/api/call/invite", auth, (req,res)=>{
   const { to, room, video } = req.body;
   if(!to || !room) return res.status(400).json({error:"no to/room"});
   calls.set(Number(to), { from: req.user.id, room, video: !!video, t: Date.now() });
+    try{ const __u=get("SELECT nickname FROM users WHERE id=?",[req.user.id]); const __n=__u&&__u.nickname?__u.nickname:("Пользователь #"+req.user.id); sendPush(Number(to), "Входящий звонок", __n + (video?" 📹":" 📞"), { type:"call", room:String(room||""), video: video?"1":"0", from:String(req.user.id) }).catch(()=>{}); }catch(e){}
   res.json({ok:true});
 });
 app.get("/api/call/incoming", auth, (req,res)=>{
   const c = calls.get(req.user.id);
+  if(c && (Date.now() - (c.t||0) > 60000)){ calls.delete(req.user.id); return res.json(null); }
   if(!c || Date.now()-c.t > 60000) return res.json(null);
   res.json(c);
 });
@@ -162,6 +165,31 @@ app.post("/api/call/end", auth, (req,res)=>{
   res.json({ok:true});
 });
 
+app.post("/api/avatar", auth, (req,res)=>{
+  try{ const { avatar } = req.body; if(!avatar) return res.status(400).json({error:"no avatar"}); run("UPDATE users SET avatar=? WHERE id=?", [avatar, req.user.id]); res.json({ok:true}); }catch(e){ res.status(500).json({error:e.message}); }
+});
+app.post("/api/groups", auth, (req,res)=>{
+  try{ const { name, members } = req.body; if(!name || !Array.isArray(members)) return res.status(400).json({error:"no name/members"}); run("INSERT INTO groups (name, owner) VALUES (?,?)", [name, req.user.id]); const g=get("SELECT * FROM groups ORDER BY id DESC LIMIT 1"); for(const m of members){ run("INSERT INTO group_members (group_id, user_id) VALUES (?,?)", [g.id, m]); } res.json(g); }catch(e){ res.status(500).json({error:e.message}); }
+});
+app.get("/api/groups", auth, (req,res)=>{
+  try{ const rows=all("SELECT g.* FROM groups g JOIN group_members m ON m.group_id=g.id WHERE m.user_id=?", [req.user.id]); res.json(rows); }catch(e){ res.status(500).json({error:e.message}); }
+});
+app.delete("/api/messages/:id", auth, (req,res)=>{
+  try{ const id=parseInt(req.params.id); run("DELETE FROM messages WHERE id=? AND from_id=?", [id, req.user.id]); res.json({ok:true}); }catch(e){ res.status(500).json({error:e.message}); }
+});
+app.post("/api/messages/:id/edit", auth, (req,res)=>{
+  try{ const id=parseInt(req.params.id); const { text } = req.body; if(!text) return res.status(400).json({error:"no text"}); run("UPDATE messages SET text=? WHERE id=? AND from_id=?", [text, id, req.user.id]); res.json({ok:true}); }catch(e){ res.status(500).json({error:e.message}); }
+});
+app.post("/api/messages/:id/react", auth, (req,res)=>{
+  try{ const id=parseInt(req.params.id); const { emoji } = req.body; run("INSERT INTO reactions (message_id, user_id, emoji) VALUES (?,?,?)", [id, req.user.id, emoji||"❤️"]); res.json({ok:true}); }catch(e){ res.status(500).json({error:e.message}); }
+});
+
+app.post("/api/stories", auth, (req,res)=>{
+  try{ const { text } = req.body; if(!text) return res.status(400).json({error:"no text"}); run("INSERT INTO stories (user_id, text, created_at) VALUES (?,?,?)", [req.user.id, String(text).slice(0,200), Date.now()]); res.json({ok:true}); }catch(e){ res.status(500).json({error:e.message}); }
+});
+app.get("/api/stories", auth, (req,res)=>{
+  try{ const since=Date.now()-24*60*60*1000; const rows=all("SELECT s.*, u.nickname FROM stories s JOIN users u ON u.id=s.user_id WHERE s.created_at>? ORDER BY s.created_at DESC", [since]); res.json(rows); }catch(e){ res.status(500).json({error:e.message}); }
+});
 // ===== SOCKET =====
 io.use((socket, next)=>{ socket.user = { id: Number(socket.handshake.auth && socket.handshake.auth.userId) || 0 }; next(); });
 
@@ -187,5 +215,25 @@ io.on('connection', (socket) => {
 (async () => {
   try{ const fsx=require("fs"); const pth=require("path").join(__dirname,"nova.db"); if(fsx.existsSync(pth)){ fsx.unlinkSync(pth); console.log("Old nova.db removed"); } }catch(e){ console.log("drop err",e.message); } 
   await initDB();
-  server.listen(PORT, () => console.log(`Nova Server: http://localhost:${PORT}`));
+  setInterval(()=>{ try{ run('DELETE FROM messages WHERE expires_at>0 AND expires_at<=?',[Date.now()]); }catch(e){} },60000);
+
+app.post("/api/block", auth, (req,res)=>{
+  try{
+    const me=req.user.id; const { userId, action } = req.body || {};
+    const u=parseInt(userId);
+    if(!u || u===me) return res.status(400).json({error:"bad user"});
+    if(action==="unblock"){ run("DELETE FROM blocks WHERE user_id=? AND blocked_id=?",[me,u]); return res.json({ok:true}); }
+    run("INSERT OR IGNORE INTO blocks (user_id,blocked_id,created_at) VALUES (?,?,?)",[me,u,Date.now()]);
+    res.json({ok:true});
+  }catch(e){ res.status(500).json({error:e.message}); }
+});
+app.get("/api/blocks", auth, (req,res)=>{
+  try{ res.json(all("SELECT blocked_id FROM blocks WHERE user_id=?",[req.user.id])); }
+  catch(e){ res.status(500).json({error:e.message}); }
+});
+
+
+// calls timeout cleanup (каждые 30 сек)
+setInterval(()=>{ try{ const now=Date.now(); for(const [k,v] of calls){ if(!v || now-(v.t||0)>60000) calls.delete(k); } }catch(e){} },30000);
+server.listen(PORT, () => console.log(`Nova Server: http://localhost:${PORT}`));
 })();
