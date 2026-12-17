@@ -173,6 +173,7 @@ app.get('/api/messages/:userId', auth, (req, res) => {
 });
 
 app.post('/api/messages', auth, (req, res) => {
+  if(parseInt(req.body && req.body.to) === req.user.id) return res.status(400).json({ error: 'Нельзя писать самому себе' });
   const { to, text, audio, media, media_type, ttl } = req.body;
   if (!to || (!text && !audio && !media)) return res.status(400).json({ error: 'Заполни' });
   const t = String(text || '').slice(0, 4000);
