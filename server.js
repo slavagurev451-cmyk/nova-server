@@ -1,104 +1,84 @@
 const express = require('express');
-const admin = require('firebase-admin');
-try {
-  const sa = require('./serviceAccount.json');
-  if (!admin.apps.length) admin.initializeApp({ credential: admin.credential.cert(sa) });
-} catch(e) { console.log('FCM init skipped:', e.message); }
-async function sendPush(uid, title, body){
-  try {
-    const rows = get('SELECT token FROM push_tokens WHERE user_id=?', [uid]);
-    const tokens = rows.map(r=>r.token).filter(Boolean);
-    if(!tokens.length) return;
-    await admin.messaging().sendEachForMulticast({ tokens, notification:{ title, body } });
-  } catch(e){ console.log('push err', e.message); }
-}
 const cors = require('cors');
 const http = require('http');
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const admin = require('firebase-admin');
 const { initDB, run, all, get } = require('./db');
+
+try {
+  const sa = require('./serviceAccount.json');
+  if (!admin.apps.length) admin.initializeApp({ credential: admin.credential.cert(sa) });
+} catch(e) { console.log('FCM init skipped:', e.message); }
+
+async function sendPush(uid, title, body) {
+  try {
+    const rows = all('SELECT token FROM push_tokens WHERE user_id=?', [uid]);
+    const tokens = rows.map(r => r.token).filter(Boolean);
+    if (!tokens.length) return;
+    await admin.messaging().sendEachForMulticast({ tokens, notification: { title, body } });
+  } catch(e) { console.log('push err', e.message); }
+}
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors:{origin:'*'} });
-
+const io = new Server(server, { cors: { origin: '*' } });
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
 
 const PORT = process.env.PORT || 3000;
-const SECRET = 'nova-super-secret-2026';
+const SECRET = process.env.JWT_SECRET || 'nova-super-secret-2026';
 
-function makeToken(u){ return jwt.sign({id:u.id, role:u.role}, SECRET, {expiresIn:'30d'}); }
-function auth(req,res,next){
+function makeToken(u) { return jwt.sign({ id: u.id, role: u.role }, SECRET, { expiresIn: '30d' }); }
+
+function auth(req, res, next) {
   const h = req.headers.authorization || '';
-  const t = h.replace('Bearer ','');
-  try{ req.user = jwt.verify(t, SECRET); next(); }
-  catch{ res.status(401).json({error:'Не авторизован'}); }
+  const t = h.replace('Bearer ', '');
+  try { req.user = jwt.verify(t, SECRET); next(); }
+  catch { res.status(401).json({ error: 'Не авторизован' }); }
 }
 
-app.get('/', (req,res)=> res.json({status:'ok', name:'Nova Server'}));
+app.get('/', (req, res) => res.json({ status: 'ok', name: 'Nova Server' }));
+app.get('/api/health', (req, res) => res.json({ ok: true, t: Date.now() }));
 
-// Регистрация
-app.post('/api/register', async (req,res)=>{
+app.post('/api/register', async (req, res) => {
   const { nickname, email, password, device_id } = req.body;
-  if(!nickname || !email || !password) return res.status(400).json({error:'Заполни поля'});
-  if(password.length < 4) return res.status(400).json({error:'Пароль короткий'});
+  if (!nickname || !email || !password) return res.status(400).json({ error: 'Заполни поля' });
+  if (password.length < 4) return res.status(400).json({ error: 'Пароль короткий' });
   const ex = get('SELECT id FROM users WHERE email=? OR nickname=?', [email, nickname]);
-  if(ex) return res.status(400).json({error:'Email или ник занят'});
+  if (ex) return res.status(400).json({ error: 'Email или ник занят' });
   const passHash = bcrypt.hashSync(password, 10);
   run('INSERT INTO users (nickname,email,passHash,device_id,created_at) VALUES (?,?,?,?,?)',
-      [nickname, email, passHash, device_id||'', Date.now()]);
+      [nickname, email, passHash, device_id || '', Date.now()]);
   const u = get('SELECT * FROM users WHERE email=?', [email]);
-  res.json({token: makeToken(u), user: {id:u.id, nickname:u.nickname, email:u.email, balance:u.balance, role:u.role}});
+  res.json({ token: makeToken(u), user: { id: u.id, nickname: u.nickname, email: u.email, balance: u.balance, role: u.role } });
 });
 
-// Логин
-app.post('/api/login', (req,res)=>{
+app.post('/api/login', (req, res) => {
   const { email, password } = req.body;
-  if(!email || !password) return res.status(400).json({error:'Заполни поля'});
+  if (!email || !password) return res.status(400).json({ error: 'Заполни поля' });
   const u = get('SELECT * FROM users WHERE email=?', [email]);
-  if(!u || !bcrypt.compareSync(password, u.passHash)) return res.status(400).json({error:'Неверный email или пароль'});
-  res.json({token: makeToken(u), user: {id:u.id, nickname:u.nickname, email:u.email, balance:u.balance, role:u.role}});
+  if (!u || !bcrypt.compareSync(password, u.passHash)) return res.status(400).json({ error: 'Неверный email или пароль' });
+  res.json({ token: makeToken(u), user: { id: u.id, nickname: u.nickname, email: u.email, balance: u.balance, role: u.role } });
 });
 
-// Профиль
-app.get('/api/me', auth, (req,res)=>{
-  const u = get('SELECT id,nickname,email,balance,role,avatar,bio,created_at FROM users WHERE id=?', [req.user.id]);
+app.get('/api/me', auth, (req, res) => {
+  const u = get('SELECT id,nickname,email,balance,role,avatar,bio,created_at,last_seen FROM users WHERE id=?', [req.user.id]);
   res.json(u);
 });
 
-// Поиск юзеров
-app.get('/api/users/search', auth, (req,res)=>{
+app.get('/api/users/search', auth, (req, res) => {
   const q = (req.query.q || '').trim();
-  if(!q) return res.json([]);
-  const rows = all('SELECT id,nickname,role,avatar,last_seen FROM users WHERE nickname LIKE ? OR CAST(id AS TEXT) LIKE ? LIMIT 20', ['%'+q+'%', '%'+q+'%']);
+  if (!q) return res.json([]);
+  const rows = all('SELECT id,nickname,role,avatar,last_seen FROM users WHERE nickname LIKE ? OR CAST(id AS TEXT) LIKE ? LIMIT 20', ['%' + q + '%', '%' + q + '%']);
   res.json(rows);
 });
 
-// История с юзером
-
-
-app.post('/api/messages/:userId/read', auth, (req,res)=>{
+app.get('/api/chats', auth, (req, res) => {
   try {
     const me = req.user.id;
-    const other = parseInt(req.params.userId);
-    run('UPDATE messages SET read=1 WHERE from_id=? AND to_id=? AND read=0', [other, me]);
-    res.json({ok:true});
-  } catch(e){ res.status(500).json({error:e.message}); }
-});
-
-app.get('/api/health', (req,res)=> res.json({ok:true, t:Date.now()}));
-app.get('/api/chats', auth, (req,res)=>{
-  try {
-    const me = req.user.id;
-    const rows = all(`
-      SELECT m.*, u.nickname, u.last_seen, u.id AS uid
-      FROM messages m
-      JOIN users u ON u.id = CASE WHEN m.from_id=? THEN m.to_id ELSE m.from_id END
-      WHERE (m.from_id=? OR m.to_id=?)
-      ORDER BY m.id DESC
-    `, [me, me, me]);
+    const rows = all(`SELECT m.*, u.nickname, u.last_seen, u.id AS uid FROM messages m JOIN users u ON u.id = CASE WHEN m.from_id=? THEN m.to_id ELSE m.from_id END WHERE (m.from_id=? OR m.to_id=?) ORDER BY m.id DESC`, [me, me, me]);
     const seen = new Set();
     const chats = [];
     for (const r of rows) {
@@ -106,63 +86,92 @@ app.get('/api/chats', auth, (req,res)=>{
       if (seen.has(other)) continue;
       seen.add(other);
       const unread = get('SELECT COUNT(*) AS c FROM messages WHERE from_id=? AND to_id=? AND read=0', [other, me]);
-      chats.push({ id: other, nickname: r.nickname, last: r.text, time: r.created_at, unread: (unread && unread.c) || 0 });
+      chats.push({ id: other, nickname: r.nickname, last: r.text || (r.audio ? '🎤 Голосовое' : r.media ? '🖼 Файл' : ''), time: r.created_at, unread: (unread && unread.c) || 0 });
     }
     res.json(chats);
-  } catch(e){ res.status(500).json({error:e.message}); }
+  } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-app.get('/api/messages/:userId', auth, (req,res)=>{
+app.get('/api/messages/:userId', auth, (req, res) => {
   const other = parseInt(req.params.userId);
-  const rows = all(`SELECT * FROM messages WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY created_at ASC LIMIT 200`,
-      [req.user.id, other, other, req.user.id]);
+  const rows = all(`SELECT * FROM messages WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?) ORDER BY created_at ASC LIMIT 200`, [req.user.id, other, other, req.user.id]);
   res.json(rows);
 });
 
-// Отправить сообщение
-app.post('/api/messages', auth, (req,res)=>{
+app.post('/api/messages', auth, (req, res) => {
   const { to, text, audio, media, media_type } = req.body;
-  if(!to || (!text && !audio && !media)) return res.status(400).json({error:'Заполни'});
-  run('INSERT INTO messages (from_id,to_id,text,audio,media,media_type,created_at) VALUES (?,?,?,?,?,?,?)', [req.user.id, to, text||'', audio||'', media||'', media_type||'', Date.now()]);
-  const msg = get('SELECT * FROM messages ORDER BY id DESC LIMIT 1');
-  sendPush(to, 'Nova', text||'🎤 Голосовое сообщение');
+  if (!to || (!text && !audio && !media)) return res.status(400).json({ error: 'Заполни' });
+  const t = String(text || '').slice(0, 4000);
+  run('INSERT INTO messages (from_id,to_id,text,audio,media,media_type,created_at) VALUES (?,?,?,?,?,?,?)',
+      [req.user.id, to, t, audio || '', media || '', media_type || '', Date.now()]);
+  const msg = get('SELECT * FROM messages WHERE from_id=? AND to_id=? ORDER BY id DESC LIMIT 1', [req.user.id, to]);
+  sendPush(to, 'Nova', t || (audio ? '🎤 Голосовое' : '🖼 Файл')).catch(() => {});
+  io.to('user_' + to).emit('message', msg);
   res.json(msg);
 });
 
-
-app.post('/api/push-token', (req,res)=>{
+app.post('/api/messages/:userId/read', auth, (req, res) => {
   try {
-    const uid = auth(req);
-    if(!uid) return res.status(401).json({error:'auth'});
+    const me = req.user.id;
+    const other = parseInt(req.params.userId);
+    run('UPDATE messages SET read=1 WHERE from_id=? AND to_id=? AND read=0', [other, me]);
+    res.json({ ok: true });
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/push-token', auth, (req, res) => {
+  try {
+    const uid = req.user.id;
     const { token } = req.body;
-    if(!token) return res.status(400).json({error:'no token'});
+    if (!token) return res.status(400).json({ error: 'no token' });
     run('DELETE FROM push_tokens WHERE user_id=? AND token=?', [uid, token]);
     run('INSERT INTO push_tokens (user_id, token) VALUES (?,?)', [uid, token]);
-    res.json({ok:true});
-  } catch(e){ res.status(500).json({error:e.message}); }
+    res.json({ ok: true });
+  } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// Сокеты (онлайн-чаты)
-io.on('connection', (socket)=>{
-  console.log('🔌 Socket', socket.id);
-  socket.on('auth', (data)=>{
-    if(data && data.userId){
-      socket.join('user_'+data.userId); socket.uid = data.userId;
-      try{ run('UPDATE users SET last_seen=? WHERE id=?', [Date.now(), data.userId]); }catch(e){}
-    }
-  });
-  socket.on('message', (data)=>{
-    io.to('user_'+data.to).emit('message', data);
-  });
-  socket.on('call-offer', (data)=>{ io.to('user_'+data.to).emit('call-offer', data); });
-  socket.on('call-answer', (data)=>{ io.to('user_'+data.to).emit('call-answer', data); });
-  socket.on('call-ice', (data)=>{ io.to('user_'+data.to).emit('call-ice', data); });
-  socket.on('call-end', (data)=>{ io.to('user_'+data.to).emit('call-end', data); });
-  socket.on('call-reject', (data)=>{ io.to('user_'+data.to).emit('call-reject', data); });
-  socket.on('disconnect', ()=>{ try{ if(socket.uid) run('UPDATE users SET last_seen=? WHERE id=?', [Date.now(), socket.uid]); }catch(e){} console.log('❌ Socket closed'); });
+// ===== LiveKit токен =====
+app.post('/api/livekit/token', auth, async (req, res) => {
+  try {
+    const { room } = req.body;
+    if (!room) return res.status(400).json({ error: 'no room' });
+    const { AccessToken } = require('livekit-server-sdk');
+    const at = new AccessToken(process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET, { identity: String(req.user.id), ttl: '2h' });
+    at.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true });
+    const token = await at.toJwt();
+    res.json({ token, url: process.env.LIVEKIT_URL });
+  } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-(async ()=>{
+// ===== SOCKET =====
+io.use((socket, next) => {
+  const t = socket.handshake.auth && socket.handshake.auth.token;
+  try {
+    socket.user = jwt.verify(t, SECRET);
+    next();
+  } catch { next(new Error('unauthorized')); }
+});
+
+io.on('connection', (socket) => {
+  const uid = socket.user.id;
+  socket.join('user_' + uid);
+  socket.uid = uid;
+  try { run('UPDATE users SET last_seen=? WHERE id=?', [Date.now(), uid]); } catch(e) {}
+
+  socket.on('typing', (d) => { if (d && d.to) io.to('user_' + d.to).emit('typing', { from: uid }); });
+
+  socket.on('call-offer', (d) => { if (d && d.to) io.to('user_' + d.to).emit('call-offer', { ...d, from: uid }); });
+  socket.on('call-answer', (d) => { if (d && d.to) io.to('user_' + d.to).emit('call-answer', { ...d, from: uid }); });
+  socket.on('call-ice', (d) => { if (d && d.to) io.to('user_' + d.to).emit('call-ice', { ...d, from: uid }); });
+  socket.on('call-end', (d) => { if (d && d.to) io.to('user_' + d.to).emit('call-end', { ...d, from: uid }); });
+  socket.on('call-reject', (d) => { if (d && d.to) io.to('user_' + d.to).emit('call-reject', { ...d, from: uid }); });
+
+  socket.on('disconnect', () => {
+    try { run('UPDATE users SET last_seen=? WHERE id=?', [Date.now(), uid]); } catch(e) {}
+  });
+});
+
+(async () => {
   await initDB();
-  server.listen(PORT, ()=> console.log(`🚀 Nova Server: http://localhost:${PORT}`));
+  server.listen(PORT, () => console.log(`Nova Server: http://localhost:${PORT}`));
 })();

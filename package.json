@@ -11,6 +11,7 @@
     "express": "^4.21.0",
     "firebase-admin": "^14.7.0",
     "jsonwebtoken": "^9.0.2",
+    "livekit-server-sdk": "^2.20.2",
     "socket.io": "^4.8.0",
     "sql.js": "^1.13.0"
   }

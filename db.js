@@ -7,58 +7,39 @@ let db;
 
 async function initDB(){
   const SQL = await initSqlJs();
-  if(fs.existsSync(DB_FILE)){
-    db = new SQL.Database(fs.readFileSync(DB_FILE));
-  } else {
-    db = new SQL.Database();
-  }
+  db = fs.existsSync(DB_FILE) ? new SQL.Database(fs.readFileSync(DB_FILE)) : new SQL.Database();
+
   db.run(`
     CREATE TABLE IF NOT EXISTS users (
-      last_seen INTEGER DEFAULT 0,
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      nickname TEXT UNIQUE,
-      email TEXT UNIQUE,
-      passHash TEXT,
-      balance INTEGER DEFAULT 100,
-      role TEXT DEFAULT 'user',
-      avatar TEXT DEFAULT '',
-      bio TEXT DEFAULT '',
-      device_id TEXT,
-      created_at INTEGER
+      nickname TEXT UNIQUE, email TEXT UNIQUE, passHash TEXT,
+      balance INTEGER DEFAULT 100, role TEXT DEFAULT 'user',
+      avatar TEXT DEFAULT '', bio TEXT DEFAULT '', device_id TEXT,
+      created_at INTEGER, last_seen INTEGER DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS messages (
-      audio TEXT DEFAULT '',
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      from_id INTEGER,
-      to_id INTEGER,
-      text TEXT,
-      created_at INTEGER
+      id INTEGER PRIMARY KEY AUTOINCREMENT, from_id INTEGER, to_id INTEGER,
+      text TEXT DEFAULT '', audio TEXT DEFAULT '', media TEXT DEFAULT '',
+      media_type TEXT DEFAULT '', read INTEGER DEFAULT 0, created_at INTEGER
     );
     CREATE TABLE IF NOT EXISTS push_tokens (user_id INTEGER, token TEXT);
-      CREATE TABLE IF NOT EXISTS settings (
-      key TEXT PRIMARY KEY,
-      value TEXT
-    );
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
   `);
+
+  try {
+    const cols = all(`PRAGMA table_info(messages)`).map(c => c.name);
+    if(!cols.includes('media'))      db.run(`ALTER TABLE messages ADD COLUMN media TEXT DEFAULT ''`);
+    if(!cols.includes('media_type')) db.run(`ALTER TABLE messages ADD COLUMN media_type TEXT DEFAULT ''`);
+    if(!cols.includes('read'))       db.run(`ALTER TABLE messages ADD COLUMN read INTEGER DEFAULT 0`);
+  } catch(e){}
+
   saveDB();
-  console.log('✅ Nova DB готова');
+  console.log('Nova DB ok');
 }
 
-function saveDB(){
-  fs.writeFileSync(DB_FILE, Buffer.from(db.export()));
-}
-
-function run(sql, params=[]){ db.run(sql, params); saveDB(); }
-
-function all(sql, params=[]){
-  const stmt = db.prepare(sql);
-  stmt.bind(params);
-  const rows = [];
-  while(stmt.step()) rows.push(stmt.getAsObject());
-  stmt.free();
-  return rows;
-}
-
-function get(sql, params=[]){ return all(sql, params)[0] || null; }
+function saveDB(){ fs.writeFileSync(DB_FILE, Buffer.from(db.export())); }
+function run(sql, p=[]){ db.run(sql, p); saveDB(); }
+function all(sql, p=[]){ const s=db.prepare(sql); s.bind(p); const r=[]; while(s.step()) r.push(s.getAsObject()); s.free(); return r; }
+function get(sql, p=[]){ return all(sql, p)[0] || null; }
 
 module.exports = { initDB, run, all, get, saveDB };
