@@ -143,6 +143,25 @@ app.post('/api/livekit/token', auth, async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+
+const calls = new Map();
+app.post("/api/call/invite", auth, (req,res)=>{
+  const { to, room, video } = req.body;
+  if(!to || !room) return res.status(400).json({error:"no to/room"});
+  calls.set(Number(to), { from: req.user.id, room, video: !!video, t: Date.now() });
+  res.json({ok:true});
+});
+app.get("/api/call/incoming", auth, (req,res)=>{
+  const c = calls.get(req.user.id);
+  if(!c || Date.now()-c.t > 60000) return res.json(null);
+  res.json(c);
+});
+app.post("/api/call/end", auth, (req,res)=>{
+  const { to } = req.body;
+  if(to) calls.delete(Number(to));
+  res.json({ok:true});
+});
+
 // ===== SOCKET =====
 io.use((socket, next)=>{ socket.user = { id: Number(socket.handshake.auth && socket.handshake.auth.userId) || 0 }; next(); });
 
