@@ -235,9 +235,22 @@ app.get("/api/call/incoming", auth, (req,res)=>{
   res.json(c);
 });
 app.post("/api/call/end", auth, (req,res)=>{
-  const { to } = req.body;
-  if(to) calls.delete(Number(to));
-  res.json({ok:true});
+  try{
+    const { to } = req.body;
+    const me = req.user.id;
+    const toId = Number(to);
+    // кто звонил (from) — берём из активного вызова до удаления
+    const active = calls.get(toId) || calls.get(me) || null;
+    const fromId = active && active.from ? Number(active.from) : null;
+    if(toId) calls.delete(toId);
+    try{ calls.delete(me); }catch(e){}
+    // шлём call-end обоим (кроме себя), чтобы сброс доходил до второго
+    try{
+      if(toId && toId !== me) io.to("user_"+toId).emit("call-end", { from: me });
+      if(fromId && fromId !== me) io.to("user_"+fromId).emit("call-end", { from: me });
+    }catch(e){}
+    res.json({ok:true});
+  }catch(e){ res.status(500).json({error:e.message}); }
 });
 
 app.post("/api/avatar", auth, (req,res)=>{
@@ -311,5 +324,42 @@ app.get("/api/blocks", auth, (req,res)=>{
 
 // calls timeout cleanup (каждые 30 сек)
 setInterval(()=>{ try{ const now=Date.now(); for(const [k,v] of calls){ if(!v || now-(v.t||0)>60000) calls.delete(k); } }catch(e){} },30000);
+
+// === Google Sign-In (verify idToken) ===
+const { OAuth2Client } = require("google-auth-library");
+const GOOGLE_WEB_CLIENT_ID = "884062066684-dj46nsa2lu5n920h4iakfhl70sp46ha3.apps.googleusercontent.com";
+const googleClient = new OAuth2Client(GOOGLE_WEB_CLIENT_ID);
+
+app.post("/api/auth/google", async (req, res) => {
+  try {
+    const idToken = req.body && (req.body.idToken || req.body.id_token || req.body.token);
+    if(!idToken) return res.status(400).json({ error: "Нет idToken" });
+    const ticket = await googleClient.verifyIdToken({ idToken, audience: GOOGLE_WEB_CLIENT_ID });
+    const payload = ticket.getPayload() || {};
+    const email = payload.email;
+    const sub = payload.sub;
+    const name = payload.name || (email ? email.split("@")[0] : "user");
+    const picture = payload.picture || "";
+    if(!email) return res.status(400).json({ error: "Нет email в Google-токене" });
+
+    let u = get("SELECT * FROM users WHERE email=?", [email]);
+    if(!u){
+      // создать нового (без пароля — вход только через Google)
+      const passHash = "google:" + sub; // заглушка, пароль не используется
+      run("INSERT INTO users (email, nickname, passHash, role, balance, created_at) VALUES (?,?,?,?,?,?)", [email, name, passHash, "user", 100, Date.now()]);
+      u = get("SELECT * FROM users WHERE email=?", [email]);
+    }
+    // обновить ник/аватар, если пустые
+    try{
+      if(u && (!u.nickname || u.nickname === "user") && name) run("UPDATE users SET nickname=? WHERE id=?", [name, u.id]);
+    }catch(e){}
+
+    const token = makeToken(u);
+    res.json({ token, user: { id: u.id, nickname: u.nickname, email: u.email, balance: u.balance, role: u.role } });
+  } catch(e) {
+    res.status(401).json({ error: "Google auth failed: " + e.message });
+  }
+});
+
 server.listen(PORT, () => console.log(`Nova Server: http://localhost:${PORT}`));
 })();

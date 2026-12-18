@@ -11,6 +11,7 @@
     "cors": "^2.8.5",
     "express": "^4.21.0",
     "firebase-admin": "^14.7.0",
+    "google-auth-library": "^11.4.1",
     "jsonwebtoken": "^9.0.2",
     "livekit-server-sdk": "^2.20.2",
     "redis": "^6.4.0",
